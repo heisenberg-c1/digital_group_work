@@ -120,8 +120,46 @@ def run(*, out_dir: Path) -> Path:
     ]
     csv_path.write_text(comment + "\n".join(lines), encoding="utf-8")
     _grid(striped, outputs, base, path=out_dir / "notch_compare.png")
+    _radius_sweep(clean, out_dir)
     log.info("已写出 %s", csv_path)
     return csv_path
+
+
+def _radius_sweep(clean: np.ndarray, out_dir: Path) -> Path:
+    """DC 屏蔽半径 × 网纹周期标定矩阵：证明半径该由周期推算，而不是拍常数。
+
+    周期 λ 的条纹，主频落在距 DC ``N/λ`` bins 处。半径一旦吃进这个距离，
+    找峰就会落到文字行的低频周期上，陷波挖错位置**且不报错**——现象是
+    「指标显示能量降了上百 dB，条纹纹丝不动」。
+
+    本矩阵是 `find_periodic_peaks` 里 ``max(6, 0.5·N/λ_max)`` 这个取法的依据：
+    失效点应恰好出现在半径逼近 ``N/λ`` 的位置。
+
+    产物：notch_radius.csv（行=周期，列=屏蔽半径，格=陷波后 SSIM）
+    """
+    radii = (6, 8, 10, 12, 16, 20, 25, 30)
+    wavelengths = (20, 24, 28, 32, 40, 48, 56, 64, 80)
+    size = 1024
+    lines = ["wavelength_px,theory_bins," + ",".join(f"r{r}" for r in radii)]
+    for wl in wavelengths:
+        striped, base = add_moire(
+            clean, wavelength=wl, angle_deg=ANGLE_DEG,
+            amplitude=AMPLITUDE, return_base=True,
+        )
+        spec = freq.magnitude_spectrum(striped)
+        cells = []
+        for radius in radii:
+            peaks = freq.find_periodic_peaks(spec, top_n=4, dc_radius=radius)
+            if not peaks:
+                cells.append("nan")
+                continue
+            out = freq.notch_filter(striped, peaks[:2], kind="butterworth", radius=4, order=4)
+            cells.append(f"{metrics.ssim(base, out):.4f}")
+        lines.append(f"{wl},{size / wl:.1f}," + ",".join(cells))
+    path = out_dir / "notch_radius.csv"
+    path.write_text("\n".join(lines), encoding="utf-8")
+    log.info("已写出 %s", path)
+    return path
 
 
 def _grid(
