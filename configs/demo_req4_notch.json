@@ -1,0 +1,24 @@
+{
+  "enabled": {
+    "warp": false,
+    "illumination": true,
+    "white_balance": false,
+    "enhance": false,
+    "denoise": false,
+    "freq": true,
+    "restore": false,
+    "sharpen": false,
+    "binarize": false
+  },
+  "params": {
+    "freq": {
+      "kind": "butterworth",
+      "top_n": 4,
+      "radius": 4,
+      "order": 4.0,
+      "dc_radius": 0,
+      "max_period_px": 64
+    }
+  },
+  "output_mode": "gray"
+}

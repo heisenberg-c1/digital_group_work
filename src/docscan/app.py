@@ -24,6 +24,24 @@ def _enable_windows_dpi_awareness() -> None:
             ctypes.windll.user32.SetProcessDPIAware()
 
 
+def _make_root(tk):
+    """建 Tk 根窗口；装了 tkinterdnd2 就用它的子类，以便接收文件拖入。
+
+    ``dnd_ready`` 标记写回根窗口，界面层据此决定要不要注册拖放目标——没有这个
+    可选依赖时只少一个拖入功能，绝不能因此让窗口起不来。
+    """
+    try:
+        from tkinterdnd2 import TkinterDnD
+
+        root = TkinterDnD.Tk()
+        root.dnd_ready = True
+        return root
+    except Exception:
+        root = tk.Tk()
+        root.dnd_ready = False
+        return root
+
+
 def run_gui(*, dark: bool = False) -> int:
     """创建主窗口并进入事件循环。"""
     import tkinter as tk
@@ -34,7 +52,7 @@ def run_gui(*, dark: bool = False) -> int:
 
     _enable_windows_dpi_awareness()
 
-    root = tk.Tk()
+    root = _make_root(tk)
     # 感知开启后 Tk 才能拿到真实 DPI；scaling 影响字体点数换算，scale 影响像素字号
     dpi = max(96.0, float(root.winfo_fpixels("1i")))
     root.tk.call("tk", "scaling", dpi / 72.0)

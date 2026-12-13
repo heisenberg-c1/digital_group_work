@@ -47,7 +47,7 @@ from docscan.pipeline.stages import build_default_stages
 
 log = logging.getLogger("docscan.experiments")
 
-SCENES = ("normal", "shadow", "moire", "motion", "defocus", "cast")
+SCENES = ("normal", "shadow", "moire", "halftone", "motion", "defocus", "cast")
 
 # (步骤名, 该步骤是否含二值化, 需要启用的阶段集合)
 # 顺序与 build_default_stages 一致：光照 → 白平衡 → 增强 → 频域 → 复原 → 二值化
@@ -66,10 +66,26 @@ STEPS: list[tuple[str, bool, tuple[str, ...]]] = [
 ]
 
 # 复原阶段的场景化参数（PSF 类型必须与退化类型一致，否则复原会输给不处理）
+#
+# 参数名必须与 pipeline.stages.RESTORE_SPEC 一致（psf_mode / defocus_radius），
+# 旧名 use_estimation / disk_radius 在新架构里已无对应键，会被静默忽略并回落到
+# 默认值（psf_mode="est" 倒谱估计），表现为"参数看起来设了、其实没生效"。
 RESTORE_PARAMS = {
-    "motion": {"use_estimation": 0.0, "length": 11.0, "angle_deg": 0.0, "psf_type": "motion"},
-    "defocus": {"use_estimation": 0.0, "psf_type": "disk", "disk_radius": 5.0, "K": 0.03},
+    "motion": {
+        "psf_mode": "manual", "psf_type": "motion",
+        "length": 11, "angle_deg": 0.0, "K": 0.01,
+    },
+    "defocus": {
+        "psf_mode": "manual", "psf_type": "defocus",
+        "defocus_radius": 5, "K": 0.03,
+    },
 }
+
+# 只有这两类场景真的存在模糊退化。对其他场景（清晰页、阴影、网纹、偏色）
+# 强行做反卷积，等于用错误的 PSF 去还原一张本来没模糊的图，只会把图像弄坏
+# ——实测 normal 场景 CER 会从 0.0000 涨到 0.2613。消融要测的是"该阶段的
+# 边际贡献"，不是"错误启用该阶段的代价"，故这些场景不启用复原。
+RESTORE_SCENES = ("motion", "defocus")
 
 
 def _gray_u8(img: np.ndarray) -> np.ndarray:
@@ -80,6 +96,8 @@ def _gray_u8(img: np.ndarray) -> np.ndarray:
 def _make_stages(enable: tuple[str, ...], binarize_on: bool, scene: str):
     stages = build_default_stages()
     keep = set(enable) | ({"binarize"} if binarize_on else set())
+    if "restore" in keep and scene not in RESTORE_SCENES:
+        keep.discard("restore")  # 无模糊退化的场景不做反卷积
     for st in stages:
         st.enabled = st.name in keep
         if st.name == "restore":
@@ -111,6 +129,16 @@ def run(*, out_dir: Path) -> Path:
         prev_cer: float | None = None
         for idx, (step, bin_on, enable) in enumerate(STEPS):
             stages = _make_stages(enable, bin_on, scene)
+            # 该场景没有模糊退化时，复原阶段实为关闭，此步与上一步等价
+            label = step
+            if "restore" in enable and scene not in RESTORE_SCENES:
+                if step.startswith("复原后不二值化"):
+                    # 这一步即便没有复原也**有数据**（它就是"不二值化"对照），
+                    # 标成"(不适用)"会让读者以为这一格没跑，掩盖掉"二值化害了 OCR"
+                    # 这条最关键的结论，故单独改名而不是打不适用标记。
+                    label = "不二值化(对照)"
+                else:
+                    label = f"{step}(不适用)"
             result = Runner(stages).run(degraded)
             if result.warnings:  # 实验代码不接受静默降级
                 raise RuntimeError(
@@ -125,7 +153,7 @@ def run(*, out_dir: Path) -> Path:
             rows.append(
                 {
                     "scene": scene,
-                    "step": step,
+                    "step": label,
                     "step_index": idx,
                     "ssim": round(ssim, 4),
                     "psnr": round(psnr, 2),

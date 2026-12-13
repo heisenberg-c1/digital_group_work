@@ -144,10 +144,8 @@ def run(*, out_dir: Path) -> Path:
 
     # ---------------- ⑥c 锐化 ----------------
     psf = restore.disk_psf(31, 4)
-    kernel = restore.freq_kernel(psf, gt_gray.shape)
-    blurred = np.clip(
-        np.fft.ifft2(np.fft.fft2(gt_gray.astype(np.float64) / 255.0) * kernel).real, 0, 1
-    ).astype(np.float32)
+    # 复用 core 的唯一卷积实现，避免在这里再手写一遍 FFT→乘核→IFFT
+    blurred = restore.convolve_blur(gt_gray, psf)
     usm_rows: list[dict] = []
     for amount in USM_AMOUNTS:
         out = sharpen.unsharp_mask(blurred, radius=2.0, amount=amount) if amount > 0 else blurred

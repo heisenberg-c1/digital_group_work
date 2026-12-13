@@ -14,7 +14,8 @@ from docscan.pipeline.stages import EnumParam, NumParam, Stage
 from docscan.ui.theme import SP_1, SP_2, SP_3, Theme
 
 # 序号徽标（1~8 个阶段足够）
-_CIRCLED = "①②③④⑤⑥⑦⑧⑨⑩"
+# 已停用：阶段序号会被误读成课程要求编号（要求④=去网纹，而界面上第 4 项是
+# 对比度增强）。执行顺序由列表自上而下表达，不再依赖徽标。
 
 _DOT_OFF = "dot_off"
 _DOT_ON = "dot_on"
@@ -97,7 +98,10 @@ class StageList(ttk.Frame):
 
         label = ttk.Label(
             row,
-            text=f"{_CIRCLED[index % len(_CIRCLED)]} {stage.label}",
+            # 这里**不加**序号：阶段的执行顺序由列表从上到下天然表达，一旦标上
+            # ①②③…，就会和课程要求的编号（要求④去网纹、⑤复原）撞号——界面上
+            # 的"④"是"对比度增强"，而答辩时说的"④"是去网纹，现场必被问住。
+            text=stage.label,
             style="Panel.TLabel",
             cursor="hand2",
             padding=(SP_1, SP_1),
@@ -132,13 +136,15 @@ class StageList(ttk.Frame):
         grid.pack(fill=tk.X, expand=True)
 
         for r, spec in enumerate(stage.params_spec):
-            ttk.Label(grid, text=spec.label, style="PanelDim.TLabel", anchor="w").grid(
-                row=r, column=0, sticky="w", pady=(2, 2), columnspan=2
-            )
+            # 标签必须单独占一行：早期把「标签」和「滑杆」放在同一个 grid 单元格，
+            # 滑杆在标签之后创建，直接把文字盖住了——界面上只剩一排滑杆和数字。
+            ttk.Label(
+                grid, text=spec.label, style="PanelDim.TLabel", anchor="w", wraplength=196
+            ).grid(row=2 * r, column=0, sticky="w", pady=(SP_1, 0), columnspan=2)
             if isinstance(spec, NumParam):
-                self._build_num_control(grid, r, stage, spec)
+                self._build_num_control(grid, 2 * r + 1, stage, spec)
             elif isinstance(spec, EnumParam):
-                self._build_enum_control(grid, r, stage, spec)
+                self._build_enum_control(grid, 2 * r + 1, stage, spec)
 
     def _build_num_control(
         self, parent: ttk.Frame, row: int, stage: Stage, spec: NumParam
