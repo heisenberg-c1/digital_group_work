@@ -201,8 +201,8 @@ class AppController:
         from docscan.pipeline.config import PipelineConfig
 
         PipelineConfig.load(path).apply_to(self.stages)
-        # 预设改的是 stage.enabled / stage.params，勾选框与滑杆不会自己刷新；
-        # 不重建的话界面还显示旧状态，演示时会出现「勾选没变但结果变了」。
+        # 预设会改 stage.enabled / params，左侧勾选框与参数面板必须同步重建，
+        # 否则界面显示「去网纹没勾」而实际已在跑——演示时最容易翻车的一处。
         self.view.stage_list_rebuild_if_needed()
         self.view.log(f"预设已加载：{Path(path).name}")
         self.view.set_status(f"预设已加载：{Path(path).name}")
@@ -225,8 +225,12 @@ class AppController:
             self.view.log(f"阶段 {name} 当前没有输出（未运行或已停用）")
             return
         self.view.show_processed_image(sr.image)
+        try:
+            sharp = metrics_mod.sharpness(sr.image)
+        except Exception:
+            sharp = None
         self.view.metrics.show_stage(
-            self.runner.get_stage(name).label, sr.notes, sr.metrics, sr.elapsed_ms
+            self.runner.get_stage(name).label, sr.notes, sr.metrics, sr.elapsed_ms, sharp
         )
 
     # ---- 轮询 ----

@@ -1,14 +1,22 @@
 """退化合成器：为报告实验生成「干净图 + 退化图」严格配对的数据。
 
-五种典型场景与课程要求的对应关系::
+七个典型场景与课程要求的对应关系::
 
     motion    运动模糊   → 复原实验（维纳 K 扫描）
     defocus   散焦模糊   → 复原实验
-    moire     摩尔纹     → 去网纹实验（理想 vs Butterworth）
+    moire     摩尔纹     → 去网纹实验（两网格干涉的低频条纹）
+    halftone  印刷网纹   → 去网纹实验（网点基频 + 谐波，比摩尔纹难去）
     shadow    光照不均   → 光照归一实验
     cast      偏色       → 白平衡实验
+    perspective 透视畸变 → 几何校正实验
 
-GT（ground truth）就是传入的原图本身，保证逐像素配对。
+GT（ground truth）的取法**不是统一的原图**，三种口径必须分开记：
+
+* motion / defocus / shadow / cast / perspective：GT = 传入的原图（退化只改
+  清晰度或亮度场，不改内容）；
+* moire / halftone：GT = **先压暗、再叠条纹/网点之下的那份内容**。因为叠加
+  前必须把内容压进 ``1-amplitude`` 安全区间，否则越界裁剪。若仍拿原图当 GT，
+  SSIM 会吃一整层系统性的亮度偏差（实测被压到 0.41），两种陷波器就分不开了。
 """
 
 from __future__ import annotations
@@ -19,7 +27,9 @@ import numpy as np
 from docscan.core import restore
 from docscan.core.types import Image, to_float
 
-SCENARIOS = ("perspective", "shadow", "moire", "motion", "defocus", "cast")
+SCENARIOS = (
+    "perspective", "shadow", "moire", "halftone", "motion", "defocus", "cast",
+)
 
 
 def _as_gray(img: Image) -> np.ndarray:
@@ -60,26 +70,16 @@ def add_perspective(
 
 def add_motion_blur(img: Image, *, length: int = 11, angle_deg: float = 0.0,
                     noise_sigma: float = 0.005, seed: int = 0) -> Image:
-    """运动模糊 + 轻噪声。"""
+    """运动模糊 + 轻噪声（线段 PSF，复用 core.restore.convolve_blur）。"""
     psf = restore.motion_psf(max(31, length * 2 | 1), length, angle_deg)
-    arr = _as_gray(img).astype(np.float64)
-    h = restore.freq_kernel(psf, arr.shape)
-    out = np.fft.ifft2(np.fft.fft2(arr) * h).real
-    rng = np.random.default_rng(seed)
-    out = out + rng.normal(0.0, noise_sigma, out.shape)
-    return np.clip(out, 0.0, 1.0).astype(np.float32)
+    return restore.convolve_blur(img, psf, noise_sigma=noise_sigma, seed=seed)
 
 
 def add_defocus(img: Image, *, radius: int = 5, noise_sigma: float = 0.005,
                 seed: int = 1) -> Image:
-    """散焦模糊 + 轻噪声。"""
+    """散焦模糊 + 轻噪声（圆盘 PSF，复用 core.restore.convolve_blur）。"""
     psf = restore.disk_psf(max(31, radius * 4 | 1), radius)
-    arr = _as_gray(img).astype(np.float64)
-    h = restore.freq_kernel(psf, arr.shape)
-    out = np.fft.ifft2(np.fft.fft2(arr) * h).real
-    rng = np.random.default_rng(seed)
-    out = out + rng.normal(0.0, noise_sigma, out.shape)
-    return np.clip(out, 0.0, 1.0).astype(np.float32)
+    return restore.convolve_blur(img, psf, noise_sigma=noise_sigma, seed=seed)
 
 
 def add_moire(
@@ -106,6 +106,52 @@ def add_moire(
     # 先把内容压进安全区间再叠加，保证 max(内容)+幅度 ≤ 1
     scaled = arr * (1.0 - amplitude)
     out = np.clip(scaled + amplitude * np.sin(phase), 0.0, 1.0).astype(np.float32)
+    if return_base:
+        return out, scaled.astype(np.float32)
+    return out
+
+
+def add_halftone(
+    img: Image,
+    *,
+    pitch: int = 6,
+    angle_deg: float = 45.0,
+    strength: float = 0.5,
+    scan_blur: float = 1.0,
+    return_base: bool = False,
+) -> Image | tuple[Image, Image]:
+    """叠加印刷网点（调幅网纹），与摩尔纹是两种不同的物理量。
+
+    ``add_moire`` 造的是**两个网格干涉**产生的低频条纹（波长数十像素，谱上是
+    一对低频亮点，陷波挖掉即干净）；本函数造的是**印刷品自身**的网点栅格——
+    空间频率高（pitch 像素一格）、谱上是基频加一簇奇次谐波，陷波只能挖掉基频，
+    谐波残留，这正是「网纹比摩尔纹难去」的机理来源，也是任务书把两者并列
+    提要求的原因。
+
+    ``scan_blur`` 模拟扫描仪的光学低通：真实网点经镜头和采样后会变软，若直接用
+    二值网点，图会被打成近乎全黑（实测 SSIM 仅 0.07），既不真实也无法比较陷波
+    效果。模糊后网点仍是周期结构、谐波仍在，只是不再那么锐利。
+
+    约定与 ``add_moire`` 一致：先把内容压到 ``1-strength`` 再叠网点，
+    ``return_base=True`` 返回「压暗后、无网点」的同一内容作为 GT。
+    """
+    arr = _as_gray(img)
+    h, w = arr.shape
+    if pitch < 2:
+        raise ValueError(f"pitch 必须 ≥ 2，收到 {pitch}")
+    if strength <= 0 or strength >= 1:
+        raise ValueError(f"strength 必须在 (0,1) 内，收到 {strength}")
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float64)
+    theta = np.deg2rad(angle_deg)
+    u = xx * np.cos(theta) + yy * np.sin(theta)
+    v = -xx * np.sin(theta) + yy * np.cos(theta)
+    # 两个正交方向余弦叠加后二值化 → 方波网点阵列（含基频与奇次谐波）
+    screen = 0.5 * (np.cos(2.0 * np.pi * u / pitch) + np.cos(2.0 * np.pi * v / pitch))
+    ink = (screen > 0.0).astype(np.float64)
+    if scan_blur > 0:
+        ink = cv2.GaussianBlur(ink, (0, 0), float(scan_blur))
+    scaled = arr * (1.0 - strength)
+    out = np.clip(scaled + strength * ink, 0.0, 1.0).astype(np.float32)
     if return_base:
         return out, scaled.astype(np.float32)
     return out
@@ -140,8 +186,9 @@ def add_color_cast(
 def synthesize(img: Image, kind: str, **kwargs) -> tuple[Image, Image]:
     """按场景名生成 (退化图, GT) 配对。
 
-    GT 与退化图严格同域、同亮度：色彩域场景（cast）返回彩色 GT，
-    moire 返回「压暗后无条纹」的内容（见 ``add_moire``），其余返回灰度 GT。
+    GT 与退化图严格同域、同亮度：色彩域场景（cast）返回彩色 GT；
+    moire / halftone 返回「压暗后、无条纹/无网点」的内容（见 ``add_moire`` /
+    ``add_halftone`` 的 ``return_base``），其余返回灰度 GT。
     """
     gt = to_float(img).copy() if kind == "cast" else _as_gray(img)
     table = {
@@ -149,12 +196,13 @@ def synthesize(img: Image, kind: str, **kwargs) -> tuple[Image, Image]:
         "motion": add_motion_blur,
         "defocus": add_defocus,
         "moire": add_moire,
+        "halftone": add_halftone,
         "shadow": add_shadow,
         "cast": add_color_cast,
     }
     if kind not in table:
         raise ValueError(f"未知场景 {kind!r}，可选：{SCENARIOS}")
-    if kind == "moire":
-        degraded, base = add_moire(img, return_base=True, **kwargs)
+    if kind in ("moire", "halftone"):
+        degraded, base = table[kind](img, return_base=True, **kwargs)
         return degraded, base
     return table[kind](img, **kwargs), gt

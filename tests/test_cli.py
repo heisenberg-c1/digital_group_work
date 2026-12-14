@@ -14,8 +14,21 @@ from docscan.__main__ import main
 
 
 def _write_page(path, **kwargs):
-    cv2.imwrite(str(path), make_page(**kwargs))
+    """写测试图：必须走 imencode + tofile。
+
+    Windows 上 ``cv2.imwrite`` 用 ANSI 打开文件，路径里含中文（本机用户名、
+    中文工作目录）时会**静默失败**：不报错、不写文件，后续断言只会看到
+    「文件不存在」，看起来像 CLI 的 bug，其实是测试自己的坑。
+    """
+    ok, buf = cv2.imencode(path.suffix or ".png", make_page(**kwargs))
+    assert ok
+    buf.tofile(str(path))
     return path
+
+
+def _read_image(path, flags=cv2.IMREAD_COLOR):
+    """读测试输出：同理，``cv2.imread`` 在中文路径上返回 None。"""
+    return cv2.imdecode(np.fromfile(str(path), dtype=np.uint8), flags)
 
 
 class TestCliOutput:
@@ -23,7 +36,7 @@ class TestCliOutput:
         src = _write_page(tmp_path / "page.png")
         out = tmp_path / "out.png"
         assert main(["--cli", str(src), "-o", str(out), "--mode", "bw"]) == 0
-        img = cv2.imread(str(out), cv2.IMREAD_GRAYSCALE)
+        img = _read_image(out, cv2.IMREAD_GRAYSCALE)
         assert img is not None
         assert set(np.unique(img)).issubset({0, 255})
 
@@ -31,7 +44,7 @@ class TestCliOutput:
         src = _write_page(tmp_path / "page.png")
         out = tmp_path / "out.png"
         assert main(["--cli", str(src), "-o", str(out), "--mode", "color"]) == 0
-        img = cv2.imread(str(out))
+        img = _read_image(out)
         assert img is not None and img.ndim == 3
 
     def test_pdf_export_single_page(self, tmp_path):

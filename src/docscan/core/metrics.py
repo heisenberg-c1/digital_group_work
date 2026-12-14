@@ -65,7 +65,15 @@ def ssim(ref: Image, test: Image) -> float:
     c1, c2 = (0.01) ** 2, (0.03) ** 2
 
     def filt(img: np.ndarray) -> np.ndarray:
-        return cv2.filter2D(img, -1, _SSIM_KERNEL, borderType=cv2.BORDER_REFLECT)
+        # cv2.filter2D 只支持 8U/16U/32F，**不支持 CV_64F**：传 float64 不会报错，
+        # 但结果是垃圾（同一张图自比 SSIM=0.9999、与原图比 0.0069）。这里显式转
+        # float32 再滤波，回到 float64 累加，保证值与 dtype 无关。
+        return cv2.filter2D(
+            img.astype(np.float32),
+            cv2.CV_32F,
+            _SSIM_KERNEL.astype(np.float32),
+            borderType=cv2.BORDER_REFLECT,
+        ).astype(np.float64)
 
     mu_x, mu_y = filt(x), filt(y)
     mu_xx, mu_yy, mu_xy = mu_x * mu_x, mu_y * mu_y, mu_x * mu_y

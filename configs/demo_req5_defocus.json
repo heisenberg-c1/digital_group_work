@@ -1,0 +1,27 @@
+{
+  "enabled": {
+    "warp": false,
+    "illumination": true,
+    "white_balance": false,
+    "enhance": false,
+    "denoise": true,
+    "freq": false,
+    "restore": true,
+    "sharpen": false,
+    "binarize": false
+  },
+  "params": {
+    "denoise": {
+      "method": "bilateral",
+      "sigma_color": 0.05
+    },
+    "restore": {
+      "psf_type": "defocus",
+      "psf_mode": "manual",
+      "defocus_radius": 5,
+      "filter": "wiener",
+      "K": 0.03
+    }
+  },
+  "output_mode": "gray"
+}
