@@ -47,9 +47,6 @@ class ImageCanvas(ttk.Frame):
         self._offset = (0, 0)
         self._on_pixel_move = on_pixel_move
         self._on_zoom_changed = on_zoom_changed
-        # 空状态文案：默认可改（如提示"可拖入照片"），避免把提示写死在绘制里
-        self._hint_title = "打开一张图像开始"
-        self._hint_sub = "Ctrl+O 打开 JPG / PNG / PDF，或在左侧勾选处理阶段"
         self._last_draw = 0.0
         self._redraw_job: str | None = None
 
@@ -89,19 +86,6 @@ class ImageCanvas(ttk.Frame):
         self._pil = None
         self._zoom = "fit"
         self._redraw()
-
-    def set_hint(self, title: str, sub: str | None = None) -> None:
-        """改空状态提示（例如告诉用户可以先把照片拖进来）。"""
-        self._hint_title = title
-        if sub is not None:
-            self._hint_sub = sub
-        if self._pil is None:
-            self._redraw()
-
-    @property
-    def scale(self) -> float:
-        """当前实际显示倍率（1.0 = 原始像素）。对比视图用它把两侧统一。"""
-        return self._scale
 
     def set_zoom(self, mode: str | float) -> None:
         """切换缩放：``"fit"`` 适应窗口、``"1:1"`` 原始像素、正数为自定义倍率。"""
@@ -168,12 +152,12 @@ class ImageCanvas(ttk.Frame):
             self._scale = 1.0
             cx, cy = cw // 2, max(ch // 2 - self._theme.scale * 10, 10)
             self.canvas.create_text(
-                cx, cy, text=self._hint_title, fill=c["text_dim"],
+                cx, cy, text="打开一张图像开始", fill=c["text_dim"],
                 font=self._theme.font("lg"),
             )
             self.canvas.create_text(
                 cx, cy + self._theme.scale * 34,
-                text=self._hint_sub,
+                text="Ctrl+O 打开 JPG / PNG / PDF，或在左侧勾选处理阶段",
                 fill=c["border"], font=self._theme.font("sm"),
             )
             self._notify_zoom()

@@ -62,7 +62,6 @@ class _StubView:
         self.status = text
 
     def stage_list_rebuild_if_needed(self) -> None:
-        """载入预设后控制器会要求重建阶段列表（勾选框与真实状态同步）。"""
         self.rebuilds += 1
 
 
@@ -136,87 +135,6 @@ class TestPreset:
         assert by_name["binarize"].params["block_size"] == 41
         # 勾选框必须跟着预设刷新，否则界面显示旧状态、结果却按新预设跑
         assert fresh.view.rebuilds == 1
-
-
-
-
-class TestResultsView:
-    """结果表窗口：能构造、能读 CSV，并且明确「哪张表不允许在界内重算」。"""
-
-    def test_constructs_and_marks_e2e_as_not_computable(self, root, theme, tmp_path):
-        from docscan.ui.widgets.results_view import TABLE_MODULE, ResultsView
-
-        (tmp_path / "notch_compare.csv").write_text(
-            "# 注释行\nmethod,ssim\n无处理,0.4217\n", encoding="utf-8"
-        )
-        view = ResultsView(root, theme, tmp_path)
-        assert len(view._tree.get_children()) == 1
-        assert str(view._gen_btn.cget("state")) == "normal"
-        assert TABLE_MODULE["e2e_real.csv"] is None
-        assert TABLE_MODULE["notch_compare.csv"] == "exp_notch"
-        view.destroy()
-
-    def test_missing_table_shows_hint(self, root, theme, tmp_path):
-        from docscan.ui.widgets.results_view import ResultsView
-
-        view = ResultsView(root, theme, tmp_path)
-        assert "缺少" in view._note.cget("text")
-        view.destroy()
-
-
-class TestStageListParams:
-    """参数区标签必须可见。
-
-    回归背景：早期把「参数标签」和「滑杆/输入框」放进同一个 grid 单元格，
-    控件后创建便把文字整个盖住——界面上只剩一排滑杆和数字，标签全丢。
-    """
-
-    def test_param_labels_visible_and_above_controls(self, root, theme):
-        import tkinter as tk
-
-        from docscan.pipeline.stages import build_default_stages
-        from docscan.ui.widgets.stage_list import StageList
-
-        stages = build_default_stages()
-        lst = StageList(
-            root,
-            on_toggle=lambda *a: None,
-            on_select=lambda *a: None,
-            on_param_change=lambda *a: None,
-            on_params_reset=lambda *a: None,
-            theme=theme,
-        )
-        lst.pack(fill=tk.BOTH, expand=True)
-        lst._selected = "freq"
-        lst.rebuild(stages)
-        root.update()
-
-        def walk(node):
-            for child in node.winfo_children():
-                yield child
-                yield from walk(child)
-
-        placed = []
-        for widget in walk(lst):
-            try:
-                info = widget.grid_info()
-            except tk.TclError:
-                continue
-            if info:
-                placed.append((int(info["row"]), widget))
-
-        labels = [(r, w) for r, w in placed if "text" in w.keys()]
-        freq = next(s for s in stages if s.name == "freq")
-        assert [w.cget("text") for _r, w in sorted(labels)] == [
-            p.label for p in freq.params_spec
-        ], "参数标签没有全部创建"
-        for _r, w in labels:
-            assert w.winfo_width() > 10, "参数标签宽度为 0（被控件覆盖）"
-        rows_with_widgets = {r for r, _w in placed}
-        for r, w in labels:
-            assert r % 2 == 0, f"标签 {w.cget('text')} 未独占一行（row={r}）"
-            assert r + 1 in rows_with_widgets, f"标签 {w.cget('text')} 下方没有控件"
-        lst.destroy()
 
 
 

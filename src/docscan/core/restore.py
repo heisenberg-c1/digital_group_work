@@ -70,20 +70,10 @@ def freq_kernel(psf: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
     return np.fft.fft2(canvas)
 
 
-def convolve_blur(
-    img: Image, psf: np.ndarray, *, noise_sigma: float = 0.0, seed: int | None = None
-) -> Image:
+def convolve_blur(img: Image, psf: np.ndarray, *, noise_sigma: float = 0.0) -> Image:
     """用给定 PSF 退化图像（模拟 g = f * h + n），输出 float32[0,1]。
 
-    这是全项目**唯一**的「PSF 卷积退化」实现：``experiments.synth`` 的运动模糊 /
-    散焦 / 预处理实验都调它，避免同一段 FFT 卷积在四处各写一遍而改一处漏三处。
-
-    Args:
-        img: 输入图（彩色会被转灰度）。
-        psf: 点扩散函数，和为 1。
-        noise_sigma: 附加高斯噪声标准差，0 表示不加噪。
-        seed: 噪声随机源种子。``None`` 表示每次不同；实验路径必须传固定值，
-            否则同一份 CSV 重跑不可复现。
+    噪声用固定高斯模型（np.random 默认源），便于实验复现时外部传 seed。
     """
     arr = to_float(img)
     if arr.ndim == 3:
@@ -92,7 +82,7 @@ def convolve_blur(
     h = freq_kernel(psf, arr.shape)
     out = np.fft.ifft2(np.fft.fft2(arr) * h).real
     if noise_sigma > 0:
-        rng = np.random.default_rng(seed)
+        rng = np.random.default_rng()
         out = out + rng.normal(0.0, noise_sigma, out.shape)
     return np.clip(out, 0.0, 1.0).astype(np.float32)
 

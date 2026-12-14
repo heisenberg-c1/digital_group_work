@@ -15,10 +15,7 @@ class TestExportCompare:
     def test_three_modes_are_encoded_as_declared(self, tmp_path):
         """彩色 8 bit / 灰度 8 bit / 黑白 1 bit，且页面按 A4 宽归一。"""
         src = tmp_path / "page.png"
-        # 不能用 cv2.imwrite：本机用户名是中文，它静默失败不写文件（同 test_cli 的坑）
-        ok, buf = cv2.imencode(".png", make_page(400, 560))
-        assert ok
-        buf.tofile(str(src))
+        cv2.imwrite(str(src), make_page(400, 560))
 
         csv_path = exp_export.run(out_dir=tmp_path, source=src)
         with csv_path.open(encoding="utf-8") as fh:

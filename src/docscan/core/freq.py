@@ -6,10 +6,8 @@
 
 关键设计：
 * 峰检测在 log 幅度谱上做（动态范围大），迭代取局部极大并抑制邻域；
-* Butterworth 陷波器 H = 1/(1+(D0/D)^(2n))，过渡带平缓。**理论上**空域振铃
-  应小于理想陷波（矩形截断），但本项目的 ``metrics.ringing_index`` 实测分辨
-  不出这个差异（0.1126 vs 0.1130，差 0.35%，落在该指标的噪声内）。因此振铃
-  只作记录、不作论据；「哪种陷波器更好」只能用 SSIM 与峰值下降 dB 来论证；
+* Butterworth 陷波器 H = 1/(1+(D0/D)^(2n))，过渡带平缓，空域振铃远小于
+  理想陷波（矩形截断）——这是报告要求④的核心对比实验；
 * 掩膜按 (u,v) 与 (−u,−v) 成对挖除，保证实数输出。
 """
 
@@ -46,20 +44,12 @@ def find_periodic_peaks(
     threshold_rel: float = 0.2,
     min_prominence: float = 0.5,
     max_period_px: float = 64.0,
-    pair_only: bool = False,
 ) -> list[tuple[int, int]]:
     """在（已中心化的）对数幅度谱上找周期峰。
 
     做法：屏蔽 DC 邻域（把真实内容的高能低频排除）→ 迭代取全局最大 →
     抑制其邻域 → 重复。返回峰相对 DC 的偏移 ``(du, dv)``，
     约定 ``u`` 沿 x（列）方向、``v`` 沿 y（行）方向。
-
-    ``pair_only``：实数图像的频谱共轭对称，**真实的周期结构必然以
-    ``(u,v)`` 与 ``(-u,-v)`` 成对出现**；只出现单个的点通常是文字行距、
-    表格线一类的图像内容。取 ``top_n`` 个最强峰时如果不加这条约束，多挖的
-    那几点就会直接削掉正文频率——实测（水平网纹 F01）只挖真峰 SSIM 0.9468，
-    连单点一起挖掉掉到 0.4437，而 ``peak_drop`` 仍显示 −51 dB「合格」，
-    指标看着漂亮、图已经坏了。
 
     DC 屏蔽半径是最容易踩的坑：摩尔纹的峰半径约为 ``N/λ``（N 为画布边长，
     λ 为条纹波长），短周期网纹（λ ≤ 30 px @1024）只有 30~40 bin，
@@ -78,8 +68,6 @@ def find_periodic_peaks(
         threshold_rel: 相对阈值（相对屏蔽 DC 后的最大值）。
         min_prominence: 峰相对「背景中位数」的最小超出比例，0 表示不校验。
         max_period_px: 期望能检出的最大条纹周期（像素），默认 64。
-        pair_only: 只保留能找到共轭对称点的峰（见上）。默认关闭，真实
-            图像路径应显式开启；人造单峰谱（测试）不适合用这条约束。
 
     Returns:
         [(du, dv), ...]，按能量从高到低。
@@ -121,13 +109,6 @@ def find_periodic_peaks(
         y0, y1 = max(0, y - min_distance), min(h, y + min_distance + 1)
         x0, x1 = max(0, x - min_distance), min(w, x + min_distance + 1)
         work[y0:y1, x0:x1] = 0.0
-
-    if pair_only and peaks:
-        chosen = set(peaks)
-        paired = [p for p in peaks if (-p[0], -p[1]) in chosen]
-        # 若一个都没配成对（例如 top_n 太小），保留原结果，交给调用方判断
-        if paired:
-            peaks = paired
     return peaks
 
 

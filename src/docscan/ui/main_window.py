@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import threading
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, ttk
@@ -10,7 +9,6 @@ from tkinter import filedialog, ttk
 import numpy as np
 
 from docscan.core import binarize
-from docscan.core import metrics as core_metrics
 from docscan.core.types import Image, StageResult, to_uint8
 from docscan.io.exporter import export_pdf, save_image
 from docscan.pipeline.runner import RunResult
@@ -20,14 +18,6 @@ from docscan.ui.widgets.log_view import LogView
 from docscan.ui.widgets.metrics_panel import MetricsPanel
 from docscan.ui.widgets.save_dialog import SaveDialog
 from docscan.ui.widgets.stage_list import StageList
-
-# 拖入依赖 tkinterdnd2（可选 extra dnd）。没装就只是没有拖入，其它功能不受影响。
-try:
-    from tkinterdnd2 import DND_FILES
-
-    _DND_TYPES = DND_FILES
-except Exception:  # pragma: no cover - 取决于本机是否装了可选依赖
-    _DND_TYPES = None
 
 FILE_PATTERNS = [
     ("图像 / PDF", "*.jpg *.jpeg *.png *.bmp *.tif *.tiff *.webp *.pdf"),
@@ -58,7 +48,6 @@ class MainWindow(ttk.Frame):
         self._build_shortcuts()
 
         self.stage_list.rebuild(controller.stages)
-        self._setup_dnd()
 
     # ---- 构建 ----
 
@@ -73,16 +62,6 @@ class MainWindow(ttk.Frame):
         ttk.Button(bar, text="保存结果", command=self._save_result).pack(
             side=tk.LEFT, padx=(SP_2, 0)
         )
-        ttk.Button(bar, text="对比原图", command=self._open_compare).pack(
-            side=tk.LEFT, padx=(SP_2, 0)
-        )
-        ttk.Button(bar, text="实验结果", command=self._open_results).pack(
-            side=tk.LEFT, padx=(SP_2, 0)
-        )
-        self.btn_batch = ttk.Button(
-            bar, text="批量跑图", command=self._batch_to_csv
-        )
-        self.btn_batch.pack(side=tk.LEFT, padx=(SP_2, 0))
         ttk.Button(bar, text="频谱选点", command=self._open_spectrum).pack(
             side=tk.LEFT, padx=(SP_2, 0)
         )
@@ -167,162 +146,6 @@ class MainWindow(ttk.Frame):
         self.root.bind("<minus>", lambda _e: self._nudge_zoom(1 / 1.25))
 
     # ---- 用户动作 ----
-
-    def _open_compare(self) -> None:
-        """左右并排对比：左原图、右处理结果。重复点只刷新，不叠窗口。"""
-        if self._source is None:
-            self.show_error("提示", "请先打开一张图像")
-            return
-        from docscan.ui.widgets.compare_view import CompareView
-
-        win = getattr(self, "_compare_win", None)
-        if win is not None and win.winfo_exists():
-            win.lift()
-            win.focus_force()
-            self._compare_view.show(self._source, self._processed)
-            return
-
-        win = tk.Toplevel(self)
-        win.title("对比 · 原图 / 处理后")
-        win.geometry("1180x700")
-        view = CompareView(win, self.theme)
-        view.pack(fill=tk.BOTH, expand=True)
-        view.show(self._source, self._processed)
-        self._compare_win = win
-        self._compare_view = view
-        if self._processed is None:
-            self.log("对比窗口已打开；右侧要等「运行处理链」之后才有内容")
-
-    def _results_dir(self) -> Path:
-        """``data/results`` 的位置：源码运行时在项目根，打包后在 exe 同级。"""
-        candidates = [
-            Path(__file__).resolve().parents[3] / "data" / "results",
-            Path.cwd() / "data" / "results",
-        ]
-        for path in candidates:
-            if path.exists():
-                return path
-        return candidates[0]
-
-    def _open_results(self) -> None:
-        """答辩用的结果表：直接把 exp_*.py 产出的 CSV 摊在界面上。"""
-        from docscan.ui.widgets.results_view import ResultsView
-
-        win = getattr(self, "_results_win", None)
-        if win is not None and win.winfo_exists():
-            win.lift()
-            win.focus_force()
-            # 窗口已经开着也要重读：用户刚跑完几张图，点「实验结果」就该看到最新汇总
-            view = getattr(self, "_results_view", None)
-            if view is not None and view.winfo_exists():
-                view.reload()
-            return
-
-        win = tk.Toplevel(self)
-        win.title("实验结果 · ④⑤ 核心表")
-        win.geometry("1000x540")
-        view = ResultsView(win, self.theme, self._results_dir())
-        view.pack(fill=tk.BOTH, expand=True)
-        self._results_win = win
-        self._results_view = view
-
-    def _batch_to_csv(self) -> None:
-        """把选中的图（或整个文件夹）按当前阶段与参数跑一遍，写成一张 CSV。
-
-        「合成实验」负责扫参数定趋势，这里负责"我自己的图跑出了什么"——两者是两张表，
-        不能互相代替。跑在后台线程，主线程轮询进度，界面不冻结。
-        """
-        from docscan.experiments import gui_runs
-        from docscan.pipeline.config import PipelineConfig
-
-        picked = filedialog.askdirectory(title="选择要批跑的图片文件夹（或先打开一张图再点）")
-        if not picked:
-            return
-        paths = gui_runs.list_images(Path(picked))
-        if not paths:
-            self.show_error("没有图片", f"{picked} 下没有可识别的图片文件")
-            return
-
-        config = PipelineConfig.from_stages(self.controller.stages)
-        state: dict = {"done": False, "i": 0, "n": len(paths), "name": "", "rows": None, "err": None}
-        self._batch_state = state
-        self.btn_batch.configure(state=tk.DISABLED)
-        self.set_busy(True)
-        self.set_status(f"批量跑图 0/{len(paths)} …")
-
-        def work() -> None:
-            def prog(i: int, n: int, name: str) -> None:
-                state["i"], state["n"], state["name"] = i, n, name
-
-            try:
-                state["rows"] = gui_runs.run_paths(paths, config, progress=prog)
-            except Exception as exc:  # 缺依赖/坏图都要看得见
-                state["err"] = exc
-            state["done"] = True
-
-        threading.Thread(target=work, name="docscan-batch", daemon=True).start()
-        self.after(250, self._poll_batch)
-
-    def _poll_batch(self) -> None:
-        state = getattr(self, "_batch_state", None)
-        if state is None:
-            return
-        if not state["done"]:
-            self.set_status(f"批量跑图 {state['i']}/{state['n']}：{state['name']}")
-            self.after(250, self._poll_batch)
-            return
-
-        from docscan.experiments import gui_runs
-
-        self.btn_batch.configure(state=tk.NORMAL)
-        self.set_busy(False)
-        if state["err"] is not None:
-            self.set_status(f"批量跑图失败：{state['err']}")
-            self.show_error("批量跑图失败", str(state["err"]))
-            return
-        rows = state["rows"] or []
-        total = gui_runs.upsert_rows(self._results_dir() / "gui_runs.csv", rows)
-        self.log(
-            f"已合并写入 gui_runs.csv（本次 {len(rows)} 张，表内共 {total} 行）",
-            color=self.theme.colors["ok"],
-        )
-        self.set_status(f"批量跑图完成：{len(rows)} 张（表内共 {total} 行）")
-        self._open_results()
-        view = getattr(self, "_results_view", None)
-        if view is not None and view.winfo_exists():
-            view.show_table("gui_runs.csv")
-
-    def _sync_compare(self) -> None:
-        """对比窗口开着时，跑完自动刷新右侧，不用再点一次。"""
-        win = getattr(self, "_compare_win", None)
-        if win is not None and win.winfo_exists() and self._source is not None:
-            self._compare_view.show(self._source, self._processed)
-
-    def _setup_dnd(self) -> None:
-        """把文件直接拖进窗口即打开。
-
-        tkinterdnd2 是可选依赖（``pip install -e ".[dnd]"``）：没装时这里直接返回，
-        界面其余功能不受影响——不能因为少一个 optional 就让整个窗口起不来。
-        """
-        if _DND_TYPES is None or not getattr(self.root, "dnd_ready", False):
-            self.log("未启用拖入（缺 tkinterdnd2），仍可用「打开图像」")
-            return
-        try:
-            self.drop_target_register(_DND_TYPES)
-            self.dnd_bind("<<Drop>>", self._on_drop)
-            self.canvas.drop_target_register(_DND_TYPES)
-            self.canvas.dnd_bind("<<Drop>>", self._on_drop)
-            # 让空画布也知道可以拖进来，比只给一行提示更直接
-            self.canvas.set_hint("把照片拖到这里，或点「打开图像」")
-        except Exception as exc:  # 平台不支持 tkdnd 时不让它变成致命错误
-            self.log(f"拖入不可用：{exc}", color=self.theme.colors["warn"])
-
-    def _on_drop(self, event) -> None:
-        paths = self.root.tk.splitlist(event.data) if event.data else ()
-        if not paths:
-            return
-        self.log(f"拖入：{paths[0]}")
-        self.controller.open_image(paths[0])
 
     def _open_spectrum(self) -> None:
         """弹出频谱视图，选点结果写入去网纹阶段。"""
@@ -448,12 +271,10 @@ class MainWindow(ttk.Frame):
         self.stage_list.reset_outputs()
         self.canvas.show(to_uint8(img))
         self.metrics.show_overall(None)
-        self._sync_compare()
 
     def show_processed_image(self, img: Image) -> None:
         self._processed = img
         self.canvas.show(to_uint8(img), keep_zoom=True)
-        self._sync_compare()
 
     def on_stage_done(self, name: str, sr: StageResult) -> None:
         self.stage_list.set_stage_image_available(name, True)
@@ -469,45 +290,12 @@ class MainWindow(ttk.Frame):
         self.show_processed_image(result.final)
         if result.order and self.stage_list.selected in (None, ""):
             self.stage_list.select(result.order[-1])
-        # 清晰度取「二值化前」的灰度结果：二值化会把边缘方差放大一个数量级，
-        # 拿它当"清晰"会把"去了条纹"误读成"变清楚了"
-        gray_last = result.final
-        for name in reversed(result.order):
-            if name != "binarize":
-                gray_last = result.stage_outputs[name].image
-                break
-        sharp_src, sharp_out = _safe_sharpness(self._source), _safe_sharpness(gray_last)
-        self.metrics.show_overall(
-            result.total_ms, psnr, ssim, aligned, sharp_src, sharp_out
-        )
+        self.metrics.show_overall(result.total_ms, psnr, ssim, aligned)
         for w in result.warnings:
             self.log(w, color=self.theme.colors["warn"])
         self.log(f"处理完成，总耗时 {result.total_ms:.0f} ms", color=self.theme.colors["ok"])
-        self._record_run(result)
-        # 先解除忙碌态再写状态栏：set_busy(False) 会把状态栏重置成「就绪」，
-        # 顺序反了的话「完成：xxxx ms」会被立刻覆盖，看起来像是没跑。
-        self.set_busy(False)
         self.set_status(f"完成：{result.total_ms:.0f} ms")
-
-    def _record_run(self, result: RunResult) -> None:
-        """把这一次跑图的结果写进「界面跑图记录」表（同参数重跑只更新，不堆废行）。
-
-        演示时最想要的就是：一张张跑完，最后点「实验结果」直接看到汇总表。
-        记录失败绝不能影响主流程——只写一行警告日志。
-        """
-        from docscan.experiments import gui_runs
-
-        if not self._source_path or self._source is None:
-            return
-        try:
-            row = gui_runs.build_row(
-                Path(self._source_path), self._source, result, self.controller.stages
-            )
-            total = gui_runs.upsert_rows(self._results_dir() / "gui_runs.csv", [row])
-        except Exception as exc:
-            self.log(f"[警告] 结果记录失败：{exc}", color=self.theme.colors["warn"])
-            return
-        self.log(f"已记录到界面跑图记录（表内共 {total} 行）")
+        self.set_busy(False)
 
     # ---- 杂项 ----
 
@@ -567,13 +355,3 @@ class MainWindow(ttk.Frame):
 
     def after(self, ms: int, func) -> None:
         self.root.after(ms, func)
-
-
-def _safe_sharpness(img: Image | None) -> float | None:
-    """清晰度（拉普拉斯方差）。指标面板取不到值时显示「—」，绝不能让界面崩。"""
-    if img is None:
-        return None
-    try:
-        return core_metrics.sharpness(img)
-    except Exception:
-        return None

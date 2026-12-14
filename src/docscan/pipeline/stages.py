@@ -230,9 +230,6 @@ def stage_freq_denoise(
             top_n=int(params.get("top_n", 4)),
             dc_radius=dc_radius,
             max_period_px=float(params.get("max_period_px", 64.0)),
-            # 真实图像的周期结构必然成对出现；只留成对峰，避免把文字行距
-            # 这类单点峰当网纹挖掉（实测会削掉正文，SSIM 0.95→0.44）
-            pair_only=True,
         )
         source = "自动找峰"
     if not peaks:

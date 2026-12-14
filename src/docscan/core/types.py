@@ -69,23 +69,11 @@ def to_uint8(img: Image) -> Image:
 
 
 def to_float(img: Image) -> Image:
-    """统一到 float32[0,1]。
-
-    约定（早期实现只认 float32，把 float64 的 [0,1] 图当 uint8 再除以 255，
-    结果 SSIM 从 0.93 掉到 0.0069 —— 不报错但数全错）：
-
-    * ``uint8`` → 除以 255；
-    * **任何浮点类型**（float16/32/64）→ 按「已经是 [0,1]」直接透传，不再缩放；
-    * 其它整数类型 → 按 0..255 解释（先夹紧再除）。
-
-    所以「浮点图必须自己保证 0..1」是这条链的硬约定；0..255 的浮点图请先归一化。
-    """
+    """uint8[0,255] → float32[0,1]。"""
     arr = np.asarray(img)
-    if arr.dtype == np.uint8:
-        return arr.astype(np.float32) / 255.0
-    if arr.dtype.kind == "f":
-        return arr.astype(np.float32, copy=False)
-    return np.clip(arr.astype(np.float32), 0.0, 255.0) / 255.0
+    if arr.dtype == np.float32:
+        return arr
+    return arr.astype(np.float32) / 255.0
 
 
 def is_color(img: Image) -> bool:
