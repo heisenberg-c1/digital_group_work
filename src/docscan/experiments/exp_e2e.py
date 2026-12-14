@@ -171,6 +171,22 @@ def _run(
     return binary, gray, full.order, warnings, elapsed
 
 
+def _imread_color(path: Path):
+    """中文路径安全读图。
+
+    ``cv2.imread`` 在 Windows 上用 ANSI 打开文件，路径含中文（本机用户名、中文
+    素材目录）时**返回 None 且不报错**——会被误判成"图片读取失败、跳过"。
+    统一走 ``np.fromfile + imdecode``。
+    """
+    try:
+        buf = np.fromfile(str(path), dtype=np.uint8)
+    except OSError:
+        return None
+    if buf.size == 0:
+        return None
+    return cv2.imdecode(buf, cv2.IMREAD_COLOR)
+
+
 def _load_psf_overrides(data_dir: Path | None) -> dict[str, dict]:
     """读 ``data/raw/psf.json``：每张真实测试图的精确 PSF 由数据自带，不写死。"""
     if data_dir is None:
@@ -212,13 +228,13 @@ def run(*, out_dir: Path, data_dir: Path | None = None) -> Path:
             else:
                 deg_files[stem] = p
         for key, p in deg_files.items():
-            img = cv2.imread(str(p), cv2.IMREAD_COLOR)
+            img = _imread_color(p)
             if img is None or min(img.shape[:2]) < 400:
                 log.warning("%s 读取失败或短边 < 400，跳过", p.name)
                 continue
             gt = None
             if key in gt_files:
-                gt = cv2.imread(str(gt_files[key]), cv2.IMREAD_COLOR)
+                gt = _imread_color(gt_files[key])
                 if gt is None:
                     raise ValueError(f"GT 读取失败：{gt_files[key]}")
                 # 尺寸不一致说明配错了文件：SSIM 对错位极敏感，宁可直接报错
