@@ -206,6 +206,27 @@ class TestPipelineConfig:
 class TestEnhanceStageMethods:
     """D5 回归：空间域方法必须真的接入，且未知方法不得静默回退。"""
 
+    @pytest.mark.parametrize("method", ["none", "gamma", "stretch", "histeq", "clahe"])
+    @pytest.mark.parametrize("gamma", [0.0, -1.0, np.nan, np.inf])
+    def test_invalid_gamma_raises(self, method, gamma):
+        from docscan.pipeline.stages import stage_enhance
+
+        with pytest.raises(ValueError, match="gamma"):
+            stage_enhance(make_page(120, 160), {"method": method, "gamma": gamma})
+
+    def test_gamma_alias_preserves_color_chroma(self):
+        from docscan.core import colorspace
+        from docscan.pipeline.stages import stage_enhance
+
+        img = np.full((3, 4, 3), (0.2, 0.3, 0.4), np.float32)
+        out, note, _ = stage_enhance(img, {"method": "gamma", "gamma": 2.0})
+        y0, cb0, cr0 = colorspace.bgr_to_ycbcr(img)
+        y1, cb1, cr1 = colorspace.bgr_to_ycbcr(out)
+        np.testing.assert_allclose(y1, np.sqrt(y0 / 255.0) * 255.0, atol=1e-4)
+        np.testing.assert_allclose(cb1, cb0, atol=1e-4)
+        np.testing.assert_allclose(cr1, cr0, atol=1e-4)
+        assert "γ=2" in note
+
     @pytest.mark.parametrize("method", ["clahe", "histeq", "stretch", "none"])
     def test_each_method_produces_its_own_output(self, method):
         from docscan.pipeline.stages import stage_enhance

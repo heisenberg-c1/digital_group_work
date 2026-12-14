@@ -97,3 +97,46 @@ class TestRetinex:
         img = np.full((32, 32), 0.5, np.float32)
         with pytest.raises(ValueError):
             illumination.retinex(img, weights=(1.0, 1.0))
+
+
+
+def test_color_patch_keeps_chroma_and_paper_becomes_uniform():
+    from docscan.core import colorspace
+
+    page = np.full((240, 320, 3), 0.85, np.float32)
+    page[60:180, 90:230] = (0.12, 0.5, 0.8)
+    shaded = page * _gradient_light(page.shape[:2])[..., None]
+    out = illumination.remove_shading(shaded)
+    _, cb0, cr0 = colorspace.bgr_to_ycbcr(shaded)
+    _, cb1, cr1 = colorspace.bgr_to_ycbcr(out)
+    np.testing.assert_allclose(cb1, cb0, atol=1e-4)
+    np.testing.assert_allclose(cr1, cr0, atol=1e-4)
+    assert out[20, :, 0].std() < shaded[20, :, 0].std() / 5
+    assert np.isfinite(out).all()
+    assert out.min() >= 0 and out.max() <= 1
+
+
+def test_full_color_page_without_paper_reference_is_preserved():
+    img = np.full((80, 100, 3), (0.1, 0.4, 0.8), np.float32)
+    np.testing.assert_array_equal(illumination.remove_shading(img), img)
+
+
+def test_almost_full_color_page_ignores_stray_neutral_pixels():
+    """JPEG 压缩会留下极少数近黑等通道像素，不能让它们主导背景估计。
+
+    旧实现只在「全部像素都判为彩色」时退出；一旦有 11 个这样的像素，
+    distance_transform 会把整页背景填成墨色，输出一大片黑块。
+    """
+    img = np.full((80, 100, 3), (0.1, 0.4, 0.8), np.float32)
+    img[3, 4] = (0.06, 0.06, 0.06)
+    img[60, 70] = (0.05, 0.05, 0.05)
+    np.testing.assert_array_equal(illumination.remove_shading(img), img)
+
+
+@pytest.mark.parametrize("sigmas,weights", [
+    ((), ()), ((2,), (0,)), ((2,), (-1,)), ((2,), (np.nan,)),
+    ((0,), (1,)), ((np.inf,), (1,)),
+])
+def test_retinex_rejects_invalid_scales_and_weights(sigmas, weights):
+    with pytest.raises(ValueError):
+        illumination.retinex(np.ones((16, 16), np.float32), sigmas=sigmas, weights=weights)

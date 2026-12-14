@@ -47,7 +47,11 @@ _SSIM_KERNEL = _gaussian_kernel()
 
 
 def ssim(ref: Image, test: Image) -> float:
-    """结构相似度（高斯窗 11×11，σ=1.5，与 skimage 默认参数一致）。
+    """结构相似度（高斯窗 11×11，σ=1.5）。
+
+    与 scikit-image 的 ``gaussian_weights=True, sigma=1.5,
+    use_sample_covariance=False`` 配置对拍（差 <0.01，见 ``test_freq.py``）。
+    注意 skimage 的**默认**是 7×7 均匀窗，与本实现不是同一组参数。
 
     公式（局部统计量经高斯加权）::
 
@@ -97,6 +101,18 @@ def cer(reference: str, hypothesis: str) -> float:
             cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost))
         prev = cur
     return prev[-1] / len(ref)
+
+
+def ocr_accuracy(reference: str, hypothesis: str) -> float:
+    """OCR 字符识别率 = ``max(0, 1 − CER)``。
+
+    课程要求⑦写的是「OCR 识别率」，本项目用 CER 的补数表达：CER 对替换、
+    删除、插入三类错误一视同仁，比「正确字数 / 总字数」更能反映插入错误；
+    纯插入使 CER > 1 时截断到 0（识别率不应为负）。
+
+    注意：识别率的分辨率由参考文本长度决定，111 字的页面每错一个字就掉 0.9%。
+    """
+    return max(0.0, 1.0 - cer(reference, hypothesis))
 
 
 def sharpness(gray: Image) -> float:

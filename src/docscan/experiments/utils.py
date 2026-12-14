@@ -20,12 +20,16 @@ from docscan.ocr.engine import get_engine
 
 log = logging.getLogger("docscan.experiments")
 
-# Windows 自带中文字体，按优先级探测
+# 常见 Windows / macOS / Linux 中文字体，按优先级探测。
 _FONT_CANDIDATES = [
     r"C:\Windows\Fonts\simhei.ttf",
     r"C:\Windows\Fonts\simsun.ttc",
     r"C:\Windows\Fonts\msyh.ttc",
-    r"C:\Windows\Fonts\arial.ttf",
+    "/System/Library/Fonts/PingFang.ttc",
+    "/System/Library/Fonts/STHeiti Light.ttc",
+    "/System/Library/Fonts/Supplemental/Songti.ttc",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
 ]
 
 SAMPLE_TEXT = (
@@ -59,7 +63,7 @@ def render_text_page(
 
     font_path = find_font()
     if font_path is None:
-        raise RuntimeError("未找到系统中文字体（simhei/simsun/msyh），无法渲染文本页")
+        raise RuntimeError("未找到中文字体，请安装黑体、苹方或 Noto Sans CJK 后重试")
 
     pil = PILImage.new("RGB", (width, height), (paper, paper, paper))
     draw = ImageDraw.Draw(pil)
@@ -141,8 +145,14 @@ def write_csv(path: Path, header: Sequence[str], rows: Iterable[Sequence]) -> Pa
 
 
 def setup_matplotlib_cjk() -> None:
-    """让 matplotlib 正确渲染中文（Windows 用微软雅黑/黑体）。"""
+    """注册可用的系统中文字体，让实验图表跨平台显示中文。"""
     import matplotlib
+    from matplotlib import font_manager
 
-    matplotlib.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "DengXian"]
+    names = ["Microsoft YaHei", "SimHei", "PingFang SC", "Noto Sans CJK SC"]
+    font_path = find_font()
+    if font_path is not None:
+        font_manager.fontManager.addfont(font_path)
+        names.insert(0, font_manager.FontProperties(fname=font_path).get_name())
+    matplotlib.rcParams["font.sans-serif"] = [*names, "DejaVu Sans"]
     matplotlib.rcParams["axes.unicode_minus"] = False

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import pytest
 
-from docscan.experiments.exp_e2e import STAGE_POLICY, _resolve_scene
+from docscan.experiments.exp_e2e import STAGE_POLICY, _bar, _resolve_scene
 
 
 class TestSceneResolution:
@@ -43,3 +43,19 @@ class TestStagePolicy:
     def test_motion_does_not_enable_sharpen(self):
         """motion 场景开 USM 会让 SSIM 低于不处理，默认必须关闭。"""
         assert STAGE_POLICY["motion"].get("sharpen", False) is False
+
+
+class TestBarChart:
+    def test_out_of_range_psnr_is_excluded(self, tmp_path):
+        """PSNR=∞（normal 基线）与 130 dB（cast 精确还原）都不能进柱状图。"""
+        rows = [
+            {"scene": "normal", "cer": 0.0, "baseline_cer": 0.0, "psnr": 22.3,
+             "baseline_psnr": float("inf"), "ssim": 1.0, "baseline_ssim": 1.0},
+            {"scene": "cast", "cer": 0.0, "baseline_cer": 0.0, "psnr": 130.67,
+             "baseline_psnr": 13.2, "ssim": 1.0, "baseline_ssim": 0.96},
+            {"scene": "motion", "cer": 0.08, "baseline_cer": 0.60, "psnr": 26.9,
+             "baseline_psnr": 21.9, "ssim": 0.95, "baseline_ssim": 0.91},
+        ]
+        out = tmp_path / "e2e.png"
+        _bar(rows, out)
+        assert out.exists() and out.stat().st_size > 1000

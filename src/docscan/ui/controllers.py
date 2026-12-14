@@ -17,6 +17,7 @@ import numpy as np
 from docscan.core import metrics as metrics_mod
 from docscan.core.types import Image, StageResult
 from docscan.io.loader import load_any
+from docscan.ocr.engine import OcrSummary, get_engine
 from docscan.pipeline.runner import Runner, RunResult
 from docscan.pipeline.stages import Stage, build_default_stages
 
@@ -27,7 +28,7 @@ POLL_MS = 80  # 轮询周期，UI 无感知延迟且不占 CPU
 class QueueMessage:
     """worker → UI 的消息。"""
 
-    kind: str  # "stage" | "done" | "error"
+    kind: str  # "stage" | "done" | "error" | "ocr"
     stage_name: str = ""
     stage_result: StageResult | None = None
     result: RunResult | None = None
@@ -35,6 +36,25 @@ class QueueMessage:
     psnr: float | None = None
     ssim: float | None = None
     aligned: bool = False
+    ocr: OcrSummary | None = None
+
+
+def _find_reference(image_path: str | None) -> str | None:
+    """找同名参考文本（GT）：``<dir>/<stem>.txt`` 或 ``<dir>/gt/<stem>.txt``。
+
+    只有找到 GT 才算得出 CER；找不到就只报字数与置信度，绝不拿模型自评
+    当识别率。
+    """
+    if not image_path:
+        return None
+    p = Path(image_path)
+    for cand in (p.with_suffix(".txt"), p.parent / "gt" / f"{p.stem}.txt"):
+        if cand.is_file():
+            try:
+                return cand.read_text(encoding="utf-8").strip()
+            except OSError:
+                return None
+    return None
 
 
 def _compare_with_source(source: Image, final: Image) -> tuple[float | None, float | None, bool]:
@@ -68,6 +88,7 @@ class AppController:
         self.image: Image | None = None
         self.image_path: str | None = None
         self.last_result: RunResult | None = None
+        self._ocr_busy = False
 
     def start(self) -> None:
         """视图就绪后启动队列轮询。"""
@@ -122,6 +143,30 @@ class AppController:
 
         self.worker = threading.Thread(target=worker, name="docscan-worker", daemon=True)
         self.worker.start()
+
+    def run_ocr(self) -> None:
+        """对当前结果跑一次 OCR，回填字数/置信度；找到 GT 时再算 CER。
+
+        OCR 单张约 2 秒，不放进处理链：跑链时不等它，需要评测时点一下。
+        """
+        if self.last_result is None:
+            self.view.show_error("提示", "请先运行处理链，再评测 OCR")
+            return
+        if self._ocr_busy:
+            self.view.log("OCR 正在识别，请稍候")
+            return
+        final = self.last_result.final
+        reference = _find_reference(self.image_path)
+        self._ocr_busy = True
+        self.view.set_status("OCR 识别中…")
+
+        def worker() -> None:
+            summary = get_engine().recognize_detail(final)
+            if summary is not None and reference:
+                summary = summary.with_reference(reference)
+            self.queue.put(QueueMessage(kind="ocr", ocr=summary))
+
+        threading.Thread(target=worker, name="docscan-ocr", daemon=True).start()
 
     # ---- 阶段与参数 ----
 
@@ -200,6 +245,9 @@ class AppController:
                 elif msg.kind == "done":
                     self.last_result = msg.result
                     self.view.on_run_finished(msg.result, msg.psnr, msg.ssim, msg.aligned)
+                elif msg.kind == "ocr":
+                    self._ocr_busy = False
+                    self.view.on_ocr_done(msg.ocr)
                 elif msg.kind == "error":
                     self.view.show_error("处理失败", msg.error)
                     self.view.set_busy(False)

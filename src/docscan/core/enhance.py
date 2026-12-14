@@ -9,6 +9,11 @@ from docscan.core.colorspace import apply_on_luma
 from docscan.core.types import Image, to_float, to_uint8
 
 
+def _validate_gamma(gamma: float) -> None:
+    if not np.isfinite(gamma) or gamma <= 0:
+        raise ValueError(f"gamma 必须为有限正数，收到 {gamma}")
+
+
 def gamma_lut(gamma: float = 1.0) -> np.ndarray:
     """构建伽马校正查找表（uint8，256 项）。
 
@@ -19,21 +24,27 @@ def gamma_lut(gamma: float = 1.0) -> np.ndarray:
     γ > 1 提亮暗部，γ < 1 压暗。γ = 1 时为严格恒等映射。
 
     Raises:
-        ValueError: gamma 非正。
+        ValueError: gamma 非有限正数。
     """
-    if gamma <= 0:
-        raise ValueError(f"gamma 必须为正数，收到 {gamma}")
+    _validate_gamma(gamma)
     lut = np.rint(255.0 * (np.arange(256, dtype=np.float64) / 255.0) ** (1.0 / gamma))
     return np.clip(lut, 0, 255).astype(np.uint8)
 
 
 def apply_gamma(img: Image, gamma: float = 1.0) -> Image:
-    """伽马校正。uint8 走 LUT（快），float 直接做幂运算。"""
+    """伽马校正，彩色图只映射 Y，保持 uint8 / float32 输入的 dtype。
+
+    灰度 uint8 走 LUT；彩色图在浮点 Y 通道映射，避免逐通道幂运算偏色。
+    与其他 Y 通道增强一致，超出 BGR 色域的结果会被裁剪。
+    """
+    _validate_gamma(gamma)
+    if gamma == 1.0:
+        return img.copy()
+    if img.ndim == 3:
+        out = apply_on_luma(img, lambda y: 255.0 * (y / 255.0) ** (1.0 / gamma))
+        return to_uint8(out) if img.dtype == np.uint8 else out
     if img.dtype == np.uint8:
-        lut = gamma_lut(gamma)
-        if img.ndim == 2:
-            return cv2.LUT(img, lut)
-        return cv2.merge([cv2.LUT(img[..., i], lut) for i in range(img.shape[2])])
+        return cv2.LUT(img, gamma_lut(gamma))
     arr = to_float(img)
     return np.clip(arr ** (1.0 / gamma), 0.0, 1.0).astype(np.float32)
 
@@ -43,14 +54,23 @@ def contrast_stretch(
 ) -> Image:
     """百分位对比度拉伸：把 [p_low, p_high] 线性映射到 [0, 1]。
 
+    彩色图仅根据 Y 的分位数拉伸亮度，不在 BGR 三通道上混算分位数。
     常数图（lo == hi）不除零，直接返回原值域内的常数。
     """
+    if not np.isfinite([low_pct, high_pct]).all() or not 0 <= low_pct < high_pct <= 100:
+        raise ValueError("拉伸分位数必须满足 0 <= low_pct < high_pct <= 100 且为有限数")
+
+    def _stretch(plane: np.ndarray) -> np.ndarray:
+        lo = float(np.percentile(plane, low_pct))
+        hi = float(np.percentile(plane, high_pct))
+        if hi - lo < 1e-8:
+            return plane
+        return np.clip((plane - lo) / (hi - lo), 0.0, 1.0)
+
     arr = to_float(img)
-    lo = float(np.percentile(arr, low_pct))
-    hi = float(np.percentile(arr, high_pct))
-    if hi - lo < 1e-8:
-        return arr.astype(np.float32)
-    return np.clip((arr - lo) / (hi - lo), 0.0, 1.0).astype(np.float32)
+    if arr.ndim == 3:
+        return apply_on_luma(arr, lambda y: _stretch(y / 255.0) * 255.0)
+    return _stretch(arr).astype(np.float32)
 
 
 def hist_equalize(img: Image) -> Image:

@@ -4,9 +4,21 @@ from __future__ import annotations
 
 import csv
 
+import numpy as np
 import pytest
 
 from docscan.experiments import utils
+
+
+def test_render_chinese_page_with_system_font():
+    if utils.find_font() is None:
+        pytest.skip("当前系统未安装中文字体")
+    page, text = utils.render_text_page(
+        "中文字体测试。", width=400, height=200, font_px=24, margin=20
+    )
+    assert text == "中文字体测试。"
+    assert page.shape == (200, 400, 3) and page.dtype == np.uint8
+    assert np.any(page < 100)
 
 
 class TestWriteCsv:

@@ -10,8 +10,8 @@
 - **去噪**：中值 / 双边（排在增强之后、去网纹与复原之前，避免噪声被锐化与维纳放大）
 - **频域去网纹**：FFT 幅度谱 + 自动周期峰检测（DC 半径按最大待检周期推算 + 显著性校验）+ 理想 / Butterworth 陷波器，可频谱图手动选点；彩色图只在亮度通道陷波
 - **退化复原**：运动 / 散焦 PSF 建模、逆滤波、维纳滤波、倒谱法估计模糊方向
-- **二值化与评测**：Otsu / 自适应 / Sauvola，PSNR / SSIM / CER 全套指标
-- **导出**：彩色 / 灰度 / 黑白三档，PNG / JPG 与 1-bit PDF（CCITT G4）；支持 PDF 输入
+- **二值化与评测**：Otsu / 自适应 / Sauvola；PSNR / SSIM / CER / OCR 识别率（1−CER）全套指标
+- **导出**：彩色 / 灰度 / 黑白三档，PNG / JPG 与 PDF（黑白 1-bit CCITT G4、彩色/灰度 8-bit，页宽按 A4 归一）；支持 PDF 输入
 - **界面**：三栏工作台，阶段参数面板（滑杆 / 下拉框热更新）、频谱选点、参数预设（JSON 存/取）、滚轮缩放、明暗主题、高分屏 DPI 适配
 - **CLI**：与 GUI 共用同一条处理链（`--enable` 逐项开阶段、`--preset` 载入预设、`-o out.pdf` 直接出 PDF）
 
@@ -33,7 +33,7 @@ core/          纯算法层，只依赖 numpy + opencv + scipy
   metrics        评测指标
 pipeline/      Runner 编排：阶段开关、参数热更新、进度回调
 ui/            Tkinter 三栏界面（处理链与参数 / 画布 / 指标），sv-ttk 主题可退回自绘
-experiments/   实验脚本：采样量化、色彩空间、空域增强、陷波对比、维纳 K 扫描、端到端 CER
+experiments/   实验脚本：采样量化、色彩空间、空域增强、陷波对比、维纳 K 扫描、端到端 CER、三档导出
 ```
 
 ## 快速开始
@@ -65,6 +65,7 @@ uv pip install -e ".[dev,ocr]"
 .venv/Scripts/python -m docscan.experiments.exp_notch      --out data/results  # 要求④ 三种滤波对比
 .venv/Scripts/python -m docscan.experiments.exp_wiener     --out data/results  # 要求⑤ K 扫描曲线
 .venv/Scripts/python -m docscan.experiments.exp_e2e        --out data/results  # 要求⑦ 七场景端到端
+.venv/Scripts/python -m docscan.experiments.exp_export     --out data/results  # 三档导出体积 / 位深 / 页面尺寸
 .venv/Scripts/python tools/make_report_assets.py                              # 各模块 before/after 素材
 .venv/Scripts/python tools/bench.py                                           # 冷启动 + 12MP 基准
 ```

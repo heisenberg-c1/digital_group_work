@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import time
 import tkinter as tk
 from tkinter import ttk
 
@@ -17,6 +19,10 @@ from docscan.io.exporter import bgr_to_pil
 from docscan.ui.theme import Theme
 
 ZOOM_STEPS = (0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0)
+
+# 拖动窗口/分割线时的重绘节流：至少间隔 80ms，停手 120ms 后补一次高质量重绘
+REDRAW_MIN_INTERVAL = 0.08
+REDRAW_SETTLE_MS = 120
 
 
 class ImageCanvas(ttk.Frame):
@@ -44,6 +50,8 @@ class ImageCanvas(ttk.Frame):
         # 空状态文案：默认可改（如提示"可拖入照片"），避免把提示写死在绘制里
         self._hint_title = "打开一张图像开始"
         self._hint_sub = "Ctrl+O 打开 JPG / PNG / PDF，或在左侧勾选处理阶段"
+        self._last_draw = 0.0
+        self._redraw_job: str | None = None
 
         self.canvas = tk.Canvas(
             self, highlightthickness=0, bg=theme.colors["canvas"], cursor="crosshair"
@@ -62,7 +70,8 @@ class ImageCanvas(ttk.Frame):
         self._xbar.grid_remove()
         self._ybar.grid_remove()
 
-        self.canvas.bind("<Configure>", lambda _e: self._redraw())
+        self.canvas.bind("<Configure>", self._on_configure)
+        self.bind("<Destroy>", self._on_destroy)
         self.canvas.bind("<Motion>", self._handle_motion)
         self.canvas.bind("<Leave>", lambda _e: self._handle_motion(None))
         self.canvas.bind("<MouseWheel>", self._on_wheel)  # Windows
@@ -114,7 +123,38 @@ class ImageCanvas(ttk.Frame):
 
     # ---- 绘制 ----
 
-    def _redraw(self) -> None:
+    def _on_configure(self, _event=None) -> None:
+        """窗口尺寸变化：节流重绘，停手后补一次高质量重绘。
+
+        早先直接把 ``<Configure>`` 接到 ``_redraw``：拖分割线时每秒几十次
+        事件，每次都要对全分辨率图做 LANCZOS（实测 14ms）+ 新建 PhotoImage，
+        主线程被占满，分割线就跟不上手。
+        """
+        now = time.perf_counter()
+        if now - self._last_draw >= REDRAW_MIN_INTERVAL:
+            self._last_draw = now
+            self._redraw(fast=True)   # 拖动中用双线性，够看且快一倍
+            return
+        if self._redraw_job is not None:
+            self.after_cancel(self._redraw_job)
+        self._redraw_job = self.after(REDRAW_SETTLE_MS, self._settle)
+
+    def _on_destroy(self, _event=None) -> None:
+        """窗口关闭时取消挂起的重绘，避免回调打到已销毁的控件上。"""
+        if self._redraw_job is not None:
+            with contextlib.suppress(tk.TclError):
+                self.after_cancel(self._redraw_job)
+            self._redraw_job = None
+
+    def _settle(self) -> None:
+        """停手后补一次全质量重绘。"""
+        self._redraw_job = None
+        if not self.winfo_exists():
+            return
+        self._last_draw = time.perf_counter()
+        self._redraw(fast=False)
+
+    def _redraw(self, *, fast: bool = False) -> None:
         c = self._theme.colors
         self.canvas.delete("all")
         self.canvas.configure(bg=c["canvas"])
@@ -149,7 +189,8 @@ class ImageCanvas(ttk.Frame):
         if abs(self._scale - 1.0) < 1e-3:
             disp = self._pil
         elif self._scale < 1.0:
-            disp = self._pil.resize((dw, dh), PILImage.Resampling.LANCZOS)
+            method = PILImage.Resampling.BILINEAR if fast else PILImage.Resampling.LANCZOS
+            disp = self._pil.resize((dw, dh), method)
         else:
             disp = self._pil.resize((dw, dh), PILImage.Resampling.BILINEAR)
         self._photo = ImageTk.PhotoImage(disp)

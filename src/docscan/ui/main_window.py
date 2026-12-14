@@ -86,6 +86,9 @@ class MainWindow(ttk.Frame):
         ttk.Button(bar, text="频谱选点", command=self._open_spectrum).pack(
             side=tk.LEFT, padx=(SP_2, 0)
         )
+        ttk.Button(bar, text="四角预览", command=self._open_quad).pack(
+            side=tk.LEFT, padx=(SP_2, 0)
+        )
         ttk.Button(bar, text="加载预设", command=self._load_preset).pack(
             side=tk.LEFT, padx=(SP_2, 0)
         )
@@ -144,7 +147,7 @@ class MainWindow(ttk.Frame):
         # 右：指标
         right = ttk.Frame(panes, width=230)
         panes.add(right, weight=0)
-        self.metrics = MetricsPanel(right, self.theme)
+        self.metrics = MetricsPanel(right, self.theme, on_ocr=self.controller.run_ocr)
         self.metrics.pack(fill=tk.BOTH, expand=True)
 
     def _build_statusbar(self) -> None:
@@ -331,9 +334,29 @@ class MainWindow(ttk.Frame):
         win = tk.Toplevel(self)
         win.title("幅度谱 · 陷波选点")
         win.geometry("760x640")
-        view = SpectrumView(win, self.theme, on_points_changed=self.controller.apply_manual_peaks)
+        view = SpectrumView(
+            win,
+            self.theme,
+            on_points_changed=self.controller.apply_manual_peaks,
+            detect_params=dict(self.controller.runner.get_stage("freq").params),
+        )
         view.pack(fill=tk.BOTH, expand=True, padx=SP_3, pady=SP_3)
         view.show(self._source)
+
+    def _open_quad(self) -> None:
+        """弹出四角预览：原图 + 检测到的四边形 + 置信度。"""
+        if self._source is None:
+            self.show_error("提示", "请先打开一张图像")
+            return
+        from docscan.ui.widgets.quad_view import open_quad_window
+
+        stage = self.controller.runner.get_stage("warp")
+        open_quad_window(
+            self,
+            self.theme,
+            self._source,
+            min_confidence=float(stage.params.get("min_confidence", 0.6)),
+        )
 
     def stage_list_rebuild_if_needed(self) -> None:
         """阶段启用状态在代码侧变化后，同步勾选框显示。"""
@@ -487,6 +510,20 @@ class MainWindow(ttk.Frame):
         self.log(f"已记录到界面跑图记录（表内共 {total} 行）")
 
     # ---- 杂项 ----
+
+    def on_ocr_done(self, summary) -> None:
+        """OCR 评测结果回填：面板显示字数/置信度/CER，日志留一行摘要。"""
+        self.metrics.show_ocr(summary)
+        if summary is None:
+            self.log("OCR 不可用（未安装 RapidOCR），跳过评测", color=self.theme.colors["warn"])
+            self.set_status("OCR 不可用")
+            return
+        parts = [f"{summary.chars} 字", f"置信度 {summary.mean_score:.2f}"]
+        if summary.cer is not None:
+            parts.append(f"CER {summary.cer:.4f}")
+            parts.append(f"识别率 {(summary.accuracy or 0.0):.1%}")
+        self.log("OCR：" + " · ".join(parts) + f"（{summary.elapsed_ms:.0f} ms）")
+        self.set_status("OCR 评测完成")
 
     def log(self, message: str, color: str | None = None) -> None:
         self.log_view.append(message, color=color)

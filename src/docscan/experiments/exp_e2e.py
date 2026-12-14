@@ -25,15 +25,23 @@
 
 指标口径（这一版修正了三处会「自欺」的地方）：
 
-1. **PSNR / SSIM 在灰度档上算**：二值输出与连续灰度 GT 的 PSNR 理论上限只有
-   ~20.3 dB，五个场景全挤在同一个值上，等于没有区分度。因此额外跑一遍
-   「同参数但关闭二值化」的链，用它和 GT 比 PSNR/SSIM；
-2. **每个场景都有真实退化**：``defocus`` 必须在 STAGE_POLICY 里（否则会被
+1. **PSNR / SSIM 在灰度档上算**：二值输出与连续灰度 GT 比 PSNR 会饱和——
+   本文 GT（纸面 235、墨色 25）上，任意 1-bit 图的最优 PSNR 实测只有
+   **20.68 dB**（阈值扫过 20..239，t=127 最优），七个场景全挤在同一个值上，
+   等于没有区分度。因此额外跑一遍「同参数但关闭二值化」的链来算 PSNR/SSIM。
+   这个 20.68 是**该数据决定的经验上限**，不是普适理论值（GT 若为纯 0/255，
+   上限就是无穷大）；报告里不能写成「理论上限」。
+2. **CER 同时在二值档与灰度档上算**：二值档是用户拿到的交付件（`cer`），
+   灰度档（`cer_gray`）用来量化「二值化本身的可读性代价」——实测 motion
+   二值 0.0811、灰度 0.0090，二值化把 9 个字符的错误放大成了 1 个。
+   `ocr_acc = 1 − CER` 即要求⑦所说的「OCR 识别率」。
+3. **每个场景都有真实退化**：``defocus`` 必须在 STAGE_POLICY 里（否则会被
    降级成 normal 而完全不退化）；``cast`` 必须用彩色输入（灰度输入下
    ``add_color_cast`` 会原样返回，白平衡阶段等于空转）；
-3. **PSF 来源必须与注释一致**：motion 场景用 ``psf_mode="manual"`` 给已知
+4. **PSF 来源必须与注释一致**：motion 场景用 ``psf_mode="manual"`` 给已知
    PSF，不能用 ``use_estimation`` 这种不存在的键（``stage_restore`` 只认
    ``psf_mode``，写错键会静默退回倒谱估计）。
+5. **无差异的 PSNR 记作 inf**，不再截断成 99.00——截断值会被误读成实测值。
 """
 
 from __future__ import annotations
@@ -55,6 +63,10 @@ from docscan.pipeline.runner import Runner
 from docscan.pipeline.stages import Stage, build_default_stages
 
 log = logging.getLogger("docscan.experiments")
+
+# 柱状图只画这个范围内的 PSNR：>60 dB 意味着逐像素几乎一致（如 cast 的精确
+# 白平衡还原），画进去会把 20–27 dB 的真实重建差异压成一条线
+_PSNR_PLOT_MAX = 60.0
 
 # 各场景建议启用的阶段（对应真实使用策略）
 STAGE_POLICY: dict[str, dict[str, bool]] = {
@@ -250,11 +262,15 @@ def run(*, out_dir: Path, data_dir: Path | None = None) -> Path:
         clean_gray = _to_gray01(clean) if clean is not None else None
         degraded_gray = _to_gray01(degraded)
 
-        # 二值档 → CER；灰度档 → PSNR / SSIM（与同亮度 GT 配对）
+        # 二值档 → CER / 识别率（交付件口径）；灰度档 CER → 二值化的代价
         if use_cer and text:
-            cer_value = metrics.cer(text, recognizer.text(binary) or "")
+            hyp = recognizer.text(binary) or ""
+            cer_value = metrics.cer(text, hyp)
+            acc_value = metrics.ocr_accuracy(text, hyp)
+            gray_u8 = np.rint(np.clip(gray_out, 0, 1) * 255).astype(np.uint8)
+            cer_gray = metrics.cer(text, recognizer.text(gray_u8) or "")
         else:
-            cer_value = float("nan")
+            cer_value = acc_value = cer_gray = float("nan")
 
         base_u8 = np.rint(np.clip(degraded_gray, 0, 1) * 255).astype(np.uint8)
         base_bin = cv2.adaptiveThreshold(
@@ -269,9 +285,7 @@ def run(*, out_dir: Path, data_dir: Path | None = None) -> Path:
         if clean_gray is not None:
             psnr_v = min(metrics.psnr(_fit(clean_gray, gray_out.shape), gray_out), 99.0)
             ssim_v = metrics.ssim(_fit(clean_gray, gray_out.shape), gray_out)
-            base_psnr = min(
-                metrics.psnr(_fit(clean_gray, degraded_gray.shape), degraded_gray), 99.0
-            )
+            base_psnr = metrics.psnr(_fit(clean_gray, degraded_gray.shape), degraded_gray)
             base_ssim = metrics.ssim(_fit(clean_gray, degraded_gray.shape), degraded_gray)
         else:
             # 没有配对 GT：PSNR/SSIM 只能是 nan。**绝不能拿退化图自己当 GT**
@@ -282,7 +296,9 @@ def run(*, out_dir: Path, data_dir: Path | None = None) -> Path:
             {
                 "scene": name,
                 "cer": cer_value,
+                "ocr_acc": acc_value,
                 "baseline_cer": baseline_cer,
+                "cer_gray": cer_gray,
                 "psnr": psnr_v,
                 "baseline_psnr": base_psnr,
                 "ssim": ssim_v,
@@ -292,17 +308,19 @@ def run(*, out_dir: Path, data_dir: Path | None = None) -> Path:
             }
         )
         log.info(
-            "%s: CER=%.4f(基线 %.4f) PSNR=%.2f(基线 %.2f) SSIM=%.4f(基线 %.4f) [%s] %.0f ms",
-            name, cer_value, baseline_cer, psnr_v, base_psnr, ssim_v, base_ssim,
-            "+".join(order), elapsed,
+            "%s: CER=%.4f(基线 %.4f, 灰度档 %.4f) PSNR=%.2f(基线 %.2f) "
+            "SSIM=%.4f(基线 %.4f) [%s] %.0f ms",
+            name, cer_value, baseline_cer, cer_gray, psnr_v, base_psnr,
+            ssim_v, base_ssim, "+".join(order), elapsed,
         )
 
     csv_path = out_dir / "e2e_summary.csv"
-    header = ["scene", "cer", "baseline_cer", "psnr_db", "baseline_psnr_db",
-              "ssim", "baseline_ssim", "time_ms", "stages"]
+    header = ["scene", "cer", "ocr_acc", "baseline_cer", "cer_gray", "psnr_db",
+              "baseline_psnr_db", "ssim", "baseline_ssim", "time_ms", "stages"]
     utils.write_csv(csv_path, header, [
         [
-            r["scene"], f"{r['cer']:.4f}", f"{r['baseline_cer']:.4f}",
+            r["scene"], f"{r['cer']:.4f}", f"{r['ocr_acc']:.4f}",
+            f"{r['baseline_cer']:.4f}", f"{r['cer_gray']:.4f}",
             f"{r['psnr']:.2f}", f"{r['baseline_psnr']:.2f}",
             f"{r['ssim']:.4f}", f"{r['baseline_ssim']:.4f}",
             f"{r['time_ms']:.0f}", r["stages"],
@@ -339,8 +357,12 @@ def _bar(rows: list[dict], path: Path) -> None:
     ax.set_title("OCR 字符错误率")
     ax.legend()
 
-    # normal 场景本身没有退化，基线 PSNR 为 ∞，放进柱状图会把其余柱子压扁
-    psnr_rows = [r for r in rows if r["baseline_psnr"] < 90]
+    # normal 基线 PSNR 为 ∞（同图）、cast 白平衡后几乎逐像素还原（实测 130 dB）：
+    # 这类值放进柱状图会把其余柱子压扁，故只画 0–60 dB 的真实重建结果
+    psnr_rows = [
+        r for r in rows
+        if 0.0 < r["baseline_psnr"] < _PSNR_PLOT_MAX and r["psnr"] < _PSNR_PLOT_MAX
+    ]
     xs = np.arange(len(psnr_rows))
     ax = axes[1]
     ax.bar(xs - width / 2, [r["baseline_psnr"] for r in psnr_rows], width,
@@ -351,7 +373,7 @@ def _bar(rows: list[dict], path: Path) -> None:
         ax.text(xi, r["psnr"], f"{r['psnr']:.1f}", ha="center", va="bottom", fontsize=8)
     ax.set_xticks(xs, [r["scene"] for r in psnr_rows], rotation=15)
     ax.set_ylabel("PSNR / dB（越高越好，灰度档）")
-    ax.set_title("灰度档重建质量（不含无退化的 normal）")
+    ax.set_title("灰度档重建质量（normal 无退化、cast 完全还原，二者不入图）")
     ax.legend()
 
     fig.suptitle("端到端场景评测（左：全场景 CER / 右：退化场景 PSNR）", fontsize=13)

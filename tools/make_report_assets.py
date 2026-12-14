@@ -30,13 +30,9 @@ from docscan.core import (  # noqa: E402
     restore,
 )
 from docscan.experiments.synth import add_moire, synthesize  # noqa: E402
-from docscan.experiments.utils import render_text_page  # noqa: E402
+from docscan.experiments.utils import find_font, render_text_page  # noqa: E402
 
-FONT_PATH = None
-for cand in (r"C:\Windows\Fonts\msyh.ttc", r"C:\Windows\Fonts\simhei.ttf"):
-    if Path(cand).exists():
-        FONT_PATH = cand
-        break
+FONT_PATH = find_font()
 
 TARGET_W = 640  # 统一半幅宽度
 
